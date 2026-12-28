@@ -125,7 +125,7 @@ class ScreensTest {
     @Test fun countOnlyAsksAfterTheRound() {
         rule.onNodeWithText("Count only").performClick()
         shot("home-count")
-        start("10 9 8 7 6 5 4 6 10 9 8 7 6 5 4 10", Settings(countOnly = true, cpuPlayers = 7))
+        start("10 9 8 7 6 5 4 6 10 9 8 7 6 5 4 10", Settings(mode = Mode.COUNT, cpuPlayers = 7))
         rule.onNodeWithText("Deal").performClick()
         elapse(100); assertEquals("no rush for the first card", 0, cardsOut())
         elapse(1500); assertEquals(1, cardsOut())
@@ -158,5 +158,38 @@ class ScreensTest {
         tap("Stand")
         rule.onNodeWithText("Next round").assertIsDisplayed()
         shot("multi-done")
+    }
+
+    @Test fun flashStopsAtRandomAndAsks() {
+        rule.onNodeWithText("Flash").performClick()
+        shot("home-flash")
+        rule.runOnUiThread {
+            rule.activity.vm.update(Settings(mode = Mode.FLASH, flashMs = 500))
+            rule.activity.vm.start(FlashDrill(6, 75, Random(5)))
+        }
+        val vm = rule.activity.vm
+        rule.onNodeWithText("Start flashing").performClick()
+        elapse(1100)
+        assertEquals(1, vm.flash!!.cards.size)
+        shot("flash-card")
+        rule.onNodeWithText("Pause").performClick()
+        elapse(10_000); assertEquals(1, vm.flash!!.cards.size)
+        rule.onNodeWithText("Continue").performClick()
+        repeat(100) { if (vm.flash!!.running) elapse(620) }
+        assertEquals(null, vm.flashCard)
+        assertEquals(2, rule.onAllNodesWithText("?").fetchSemanticsNodes().size)
+        rule.onNodeWithText("What's the running count?").assertIsDisplayed()
+        shot("flash-quiz")
+        val first = vm.flash!!.runningCount
+        rule.runOnUiThread { vm.answerFlash(first) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Session: counts right 1/1").assertIsDisplayed()
+        shot("flash-done")
+        rule.onNodeWithText("Keep going").performClick()
+        rule.waitForIdle()
+        assertEquals("the count carries on", first, vm.flash!!.countAtStart)
+        rule.onNodeWithText("Settings").performClick()
+        rule.onNodeWithText("Resume").performClick()
+        rule.onNodeWithText("Pause").assertIsDisplayed()
     }
 }

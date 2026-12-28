@@ -58,8 +58,7 @@ data class Table(
     val mistakes: List<Mistake> = emptyList(),
     val decisions: Int = 0,
 ) {
-    val decksLeft get() = unseen / 52.0
-    val trueCount get() = if (unseen == 0) 0.0 else runningCount / decksLeft
+    val trueCount get() = trueCount(runningCount, unseen)
     val own get() = hands.filter { !it.cpu }
     /** Nobody at the table is played by the user. */
     val countOnly get() = hands.isNotEmpty() && hands.all { it.cpu }

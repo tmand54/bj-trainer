@@ -6,13 +6,16 @@ An Android app for practising the Hi-Lo card count while playing blackjack by th
 <img src="docs/table.png" width="220" alt="A hand in play with the count hidden">
 <img src="docs/reveal.png" width="220" alt="The count revealed after the hand">
 <img src="docs/count-only.png" width="220" alt="Count-only mode with seven computer players">
+<img src="docs/flash.png" width="220" alt="Flash mode showing one large card">
 <img src="docs/book.png" width="220" alt="Basic strategy chart">
 </p>
 
 - **Shoe size:** 1, 2, 4, 6 or 8 decks, shuffled after 50 to 85% is dealt.
 - **Play:** 1 to 3 hands of your own, with up to 4 computer players. Hit, stand, double, split, surrender and insurance.
 - **Count only:** the computer plays 1 to 7 hands by the book while you count, then asks you for the count after each round.
-- **Card speed:** 0.5 to 3 seconds per card, one card at a time, with the newest card outlined. Dealing stops while
+- **Flash:** cards flash one at a time and stop after a random number of them. Enter the count, check it against the
+  cards, then carry on through the same shoe.
+- **Card speed:** 0.5 to 3 seconds per card at the table (0.3 to 1.5 in Flash), one card at a time, with the newest card outlined. Dealing stops while
   the book or settings are open.
 - **Count reveal:** after every round you see the running count, the true count and each card's value.
   You can also keep the count visible all the time, or be asked for it before it is revealed.

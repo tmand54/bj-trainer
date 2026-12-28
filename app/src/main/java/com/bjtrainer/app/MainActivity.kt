@@ -81,6 +81,7 @@ fun App(vm: TrainerViewModel) {
                     when (vm.screens.last()) {
                         Screen.HOME -> HomeScreen(vm)
                         Screen.TABLE -> TableScreen(vm)
+                        Screen.FLASH -> FlashScreen(vm)
                         Screen.BOOK -> BookScreen(vm)
                     }
                 }

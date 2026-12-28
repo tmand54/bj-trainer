@@ -40,34 +40,47 @@ fun HomeScreen(vm: TrainerViewModel) {
             Text("Keep the Hi-Lo count while you play.", color = Felt.muted, fontSize = 16.sp)
 
             Heading("Mode")
-            Choices(listOf(false, true), s.countOnly, { if (it) "Count only" else "Play" }) {
-                // Count only is about being asked, so start it with the count hidden.
-                vm.update(s.copy(countOnly = it, showCount = if (it) false else s.showCount))
+            Choices(Mode.entries, s.mode, { it.label }) {
+                // The counting modes are about being asked, so start them with the count hidden.
+                vm.update(s.copy(mode = it, showCount = if (it == Mode.PLAY) s.showCount else false))
             }
             Note(
-                if (s.countOnly) "The computer plays every hand by the book. You keep the count and enter it after each round."
-                else "You play your hands. Other players are run by the computer and play by the book.",
+                when (s.mode) {
+                    Mode.PLAY -> "You play your hands. Other players are run by the computer and play by the book."
+                    Mode.COUNT -> "The computer plays every hand by the book. You keep the count and enter it after each round."
+                    Mode.FLASH -> "Cards flash one at a time and stop at random. You enter the count, then carry on."
+                },
             )
-            if (s.countOnly) {
-                Heading("Players")
-                Choices((1..Game.MAX_SEATS).toList(), s.cpuPlayers, { "$it" }) { vm.update(s.copy(cpuPlayers = it)) }
-            } else {
-                Heading("Hands you play")
-                Choices(listOf(1, 2, 3), s.ownHands, { "$it" }) { vm.update(s.copy(ownHands = it)) }
-                Heading("Other players")
-                Choices(listOf(0, 1, 2, 3, 4), s.others, { "$it" }) { vm.update(s.copy(others = it)) }
+            when (s.mode) {
+                Mode.PLAY -> {
+                    Heading("Hands you play")
+                    Choices(listOf(1, 2, 3), s.ownHands, { "$it" }) { vm.update(s.copy(ownHands = it)) }
+                    Heading("Other players")
+                    Choices(listOf(0, 1, 2, 3, 4), s.others, { "$it" }) { vm.update(s.copy(others = it)) }
+                }
+                Mode.COUNT -> {
+                    Heading("Players")
+                    Choices((1..Game.MAX_SEATS).toList(), s.cpuPlayers, { "$it" }) { vm.update(s.copy(cpuPlayers = it)) }
+                }
+                Mode.FLASH -> {
+                    Heading("Stops after")
+                    Choices(FlashRun.entries, s.flashRun, { it.label }) { vm.update(s.copy(flashRun = it)) }
+                    Note("Cards before each stop. You never know exactly how many.")
+                }
             }
 
             Heading("Time per card")
-            Choices(listOf(500, 1000, 1500, 2000, 3000), s.cardMs, { if (it % 1000 == 0) "${it / 1000}s" else "${it / 1000.0}s" }) {
-                vm.update(s.copy(cardMs = it))
+            if (s.mode == Mode.FLASH) {
+                Choices(listOf(300, 500, 700, 1000, 1500), s.flashMs, ::seconds) { vm.update(s.copy(flashMs = it)) }
+            } else {
+                Choices(listOf(500, 1000, 1500, 2000, 3000), s.cardMs, ::seconds) { vm.update(s.copy(cardMs = it)) }
             }
 
             Heading("Shoe size")
             Choices(listOf(1, 2, 4, 6, 8), r.decks, { "$it" }) { rules(r.copy(decks = it)) }
             Note(if (r.decks == 1) "One deck, 52 cards" else "${r.decks} decks, ${r.decks * 52} cards")
             // A round uses a little under 3 cards per hand.
-            if (r.decks * 52 - 3 * (s.seats + 1) < Game.minCards(s.seats)) {
+            if (s.mode != Mode.FLASH && r.decks * 52 - 3 * (s.seats + 1) < Game.minCards(s.seats)) {
                 Note("With this many hands the shoe is shuffled nearly every round. Add decks for a longer count.")
             }
 
@@ -76,10 +89,10 @@ fun HomeScreen(vm: TrainerViewModel) {
             Note("How much of the shoe is dealt before it is shuffled and the count goes back to 0.")
 
             Heading("Count")
-            Toggle("Show the count while playing", if (s.countOnly) "On: you won't be asked for it." else "Off: it stays hidden until the round is over.", s.showCount) {
+            Toggle("Show the count while playing", if (s.mode != Mode.PLAY) "On: you won't be asked for it." else "Off: it stays hidden until the round is over.", s.showCount) {
                 vm.update(s.copy(showCount = it))
             }
-            if (!s.countOnly) {
+            if (s.mode == Mode.PLAY) {
                 HorizontalDivider(color = Felt.line)
                 Toggle(
                     "Ask me for the count first",
@@ -94,13 +107,15 @@ fun HomeScreen(vm: TrainerViewModel) {
                 }
             }
 
-            Heading("Table rules")
-            Toggle("Dealer hits soft 17", null, r.hitSoft17) { rules(r.copy(hitSoft17 = it)) }
-            HorizontalDivider(color = Felt.line)
-            Toggle("Double after split", null, r.doubleAfterSplit) { rules(r.copy(doubleAfterSplit = it)) }
-            HorizontalDivider(color = Felt.line)
-            Toggle("Late surrender", null, r.surrender) { rules(r.copy(surrender = it)) }
-            Note("The book changes to match these rules. Blackjack pays 3 to 2.")
+            if (s.mode != Mode.FLASH) {
+                Heading("Table rules")
+                Toggle("Dealer hits soft 17", null, r.hitSoft17) { rules(r.copy(hitSoft17 = it)) }
+                HorizontalDivider(color = Felt.line)
+                Toggle("Double after split", null, r.doubleAfterSplit) { rules(r.copy(doubleAfterSplit = it)) }
+                HorizontalDivider(color = Felt.line)
+                Toggle("Late surrender", null, r.surrender) { rules(r.copy(surrender = it)) }
+                Note("The book changes to match these rules. Blackjack pays 3 to 2.")
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -113,17 +128,19 @@ fun HomeScreen(vm: TrainerViewModel) {
                 OutlinedButton({ vm.newShoe() }, Modifier.weight(1f).heightIn(min = 54.dp)) {
                     Text("New shoe", fontSize = 17.sp)
                 }
-                Button({ vm.open(Screen.TABLE) }, Modifier.weight(1f).heightIn(min = 54.dp)) {
+                Button({ vm.resume() }, Modifier.weight(1f).heightIn(min = 54.dp)) {
                     Text("Resume", fontSize = 17.sp)
                 }
             } else {
                 Button({ vm.newShoe() }, Modifier.weight(1f).heightIn(min = 54.dp)) {
-                    Text("Start playing", fontSize = 17.sp)
+                    Text(if (s.mode == Mode.PLAY) "Start playing" else "Start", fontSize = 17.sp)
                 }
             }
         }
     }
 }
+
+private fun seconds(ms: Int) = if (ms % 1000 == 0) "${ms / 1000}s" else "${ms / 1000.0}s"
 
 @Composable
 private fun Heading(text: String) = Text(

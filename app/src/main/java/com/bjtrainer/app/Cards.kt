@@ -33,6 +33,9 @@ fun List<Card>.total(): Int = sumOf { it.value } + if (isSoft()) 10 else 0
 
 fun Int.signed(): String = if (this > 0) "+$this" else if (this < 0) "−${-this}" else "0"
 
+/** Running count per deck still unseen. */
+fun trueCount(running: Int, unseen: Int): Double = if (unseen == 0) 0.0 else running * 52.0 / unseen
+
 class Shoe(val decks: Int, private val random: Random) {
     val size = decks * 52
     private val cards = ArrayDeque<Card>()

@@ -53,15 +53,8 @@ fun TableScreen(vm: TrainerViewModel) {
     val t = vm.table ?: return
     val s = vm.settings
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            BarButton("Settings") { vm.back() }
-            Box(Modifier.weight(1f))
-            BarButton(if (s.showCount) "Hide count" else "Show count") {
-                vm.update(s.copy(showCount = !s.showCount))
-            }
-            BarButton("Book") { vm.open(Screen.BOOK) }
-        }
-        CountRail(t, vm.countShown)
+        TopBar(vm, book = true)
+        CountRail(t.runningCount, t.unseen, vm.countShown)
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -91,11 +84,29 @@ fun TableScreen(vm: TrainerViewModel) {
 }
 
 @Composable
+fun TopBar(vm: TrainerViewModel, book: Boolean) {
+    val s = vm.settings
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        BarButton("Settings") { vm.back() }
+        Box(Modifier.weight(1f))
+        BarButton(if (s.showCount) "Hide count" else "Show count") {
+            vm.update(s.copy(showCount = !s.showCount))
+        }
+        if (book) BarButton("Book") { vm.open(Screen.BOOK) }
+    }
+}
+
+@Composable
+fun ShuffleNotice() = Text(
+    "Shoe was shuffled, count starts at 0", Modifier.padding(top = 14.dp), color = Felt.brass, fontSize = 16.sp,
+)
+
+@Composable
 private fun BarButton(text: String, onClick: () -> Unit) =
     TextButton(onClick, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(text, fontSize = 15.sp) }
 
 @Composable
-private fun CountRail(t: Table, shown: Boolean) {
+fun CountRail(running: Int, unseen: Int, shown: Boolean) {
     val bg = if (shown) Felt.brass else Felt.raised
     val fg = if (shown) Felt.ink else Felt.text
     Row(
@@ -108,9 +119,9 @@ private fun CountRail(t: Table, shown: Boolean) {
             Text(value, color = fg, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text(label, color = if (shown) Felt.ink else Felt.muted, fontSize = 13.sp)
         }
-        cell("Running count", if (shown) t.runningCount.signed() else "?")
-        cell("Decks left", String.format(Locale.US, "%.1f", t.decksLeft))
-        cell("True count", if (shown) t.trueCount.signed() else "?")
+        cell("Running count", if (shown) running.signed() else "?")
+        cell("Decks left", String.format(Locale.US, "%.1f", unseen / 52.0))
+        cell("True count", if (shown) trueCount(running, unseen).signed() else "?")
     }
 }
 
@@ -238,7 +249,7 @@ private fun Cards(cards: List<Card>, width: Dp, showTags: Boolean, latest: Int?,
 }
 
 @Composable
-private fun CardFace(card: Card, width: Dp, height: Dp, latest: Boolean) {
+fun CardFace(card: Card, width: Dp, height: Dp, latest: Boolean) {
     val color = if (card.suit.red) Felt.red else Felt.ink
     val shape = RoundedCornerShape(6.dp)
     Box(
@@ -282,7 +293,7 @@ private fun ColumnScope.Controls(vm: TrainerViewModel, t: Table) {
                 SmallButton("Yes, $${t.own.sumOf { it.bet } / 2}", Modifier.weight(1f).heightIn(min = 58.dp)) { vm.insure(true) }
             }
         }
-        Phase.DONE -> if (vm.quizPending) Quiz(vm, t) else {
+        Phase.DONE -> if (vm.quizPending) Quiz(t) { vm.answer(it) } else {
             Result(vm, t)
             BetAndDeal(vm, "Next round")
         }
@@ -306,7 +317,7 @@ private fun ColumnScope.Controls(vm: TrainerViewModel, t: Table) {
 }
 
 @Composable
-private fun BigButton(text: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) = Button(
+fun BigButton(text: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) = Button(
     onClick, modifier.heightIn(min = 58.dp), enabled = enabled, shape = RoundedCornerShape(12.dp),
     colors = ButtonDefaults.buttonColors(
         disabledContainerColor = Felt.raised, disabledContentColor = Felt.muted.copy(alpha = 0.6f),
@@ -320,9 +331,9 @@ private fun SmallButton(text: String, modifier: Modifier, enabled: Boolean = tru
 ) { Text(text, fontSize = 16.sp, maxLines = 1) }
 
 @Composable
-private fun Quiz(vm: TrainerViewModel, t: Table) {
+fun Quiz(round: Any, onAnswer: (Int) -> Unit) {
     // Starts from 0, not the last count, so it doesn't give anything away.
-    var count by remember(t) { mutableIntStateOf(0) }
+    var count by remember(round) { mutableIntStateOf(0) }
     Text("What's the running count?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
     Row(
         Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -338,7 +349,17 @@ private fun Quiz(vm: TrainerViewModel, t: Table) {
         SmallButton("+1", Modifier.weight(1f)) { count++ }
         SmallButton("+5", Modifier.weight(1f)) { count += 5 }
     }
-    BigButton("Check", Modifier.fillMaxWidth()) { vm.answer(count) }
+    BigButton("Check", Modifier.fillMaxWidth()) { onAnswer(count) }
+}
+
+@Composable
+fun GuessResult(guess: Int, count: Int) {
+    val right = guess == count
+    Text(
+        if (right) "Your count was right: ${guess.signed()}"
+        else "You said ${guess.signed()}, the count is ${count.signed()}",
+        color = if (right) Felt.brass else Felt.alert, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+    )
 }
 
 @Composable
@@ -349,14 +370,7 @@ private fun Result(vm: TrainerViewModel, t: Table) {
             val outcome = t.own.singleOrNull()?.outcome?.label ?: "Your hands"
             Text("$outcome, ${t.net.money()}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
-        if (guess != null) {
-            val right = guess == t.runningCount
-            Text(
-                if (right) "Your count was right: ${guess.signed()}"
-                else "You said ${guess.signed()}, the count is ${t.runningCount.signed()}",
-                color = if (right) Felt.brass else Felt.alert, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
-            )
-        }
+        if (guess != null) GuessResult(guess, t.runningCount)
         Text(
             "Count went from ${t.countAtStart.signed()} to ${t.runningCount.signed()} " +
                 "(${(t.runningCount - t.countAtStart).signed()} this round)",
