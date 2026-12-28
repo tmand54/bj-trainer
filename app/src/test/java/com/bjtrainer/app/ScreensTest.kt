@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
@@ -42,14 +43,16 @@ class ScreensTest {
     private fun settle() {
         // The pause between cards runs on Robolectric's clock, which only moves when told to.
         rule.waitForIdle()
-        repeat(60) {
-            if (rule.activity.vm.table?.automatic == true) ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS)
-        }
+        repeat(150) { if (rule.activity.vm.table?.automatic == true) elapse(1500) }
         ShadowLooper.idleMainLooper()
         rule.waitForIdle()
     }
 
-    private fun start(order: String, settings: Settings = Settings()) {
+    private fun elapse(ms: Long) = ShadowLooper.idleMainLooper(ms, TimeUnit.MILLISECONDS)
+
+    private fun cardsOut() = rule.activity.vm.table!!.let { t -> t.dealer.size + t.hands.sumOf { it.cards.size } }
+
+    private fun start(order: String, settings: Settings = Settings(others = 0)) {
         rule.runOnUiThread {
             rule.activity.vm.update(settings)
             rule.activity.vm.start(Game(settings.rules, Random(3)).apply {
@@ -62,9 +65,9 @@ class ScreensTest {
 
     @Test fun homeAndSettings() {
         shot("home")
-        tap("2")
-        rule.onNodeWithText("2 decks, 104 cards").assertExists()
-        assertEquals(2, rule.activity.vm.settings.rules.decks)
+        rule.onNodeWithText("8").performScrollTo().performClick()
+        rule.onNodeWithText("8 decks, 416 cards").assertExists()
+        assertEquals(8, rule.activity.vm.settings.rules.decks)
         tap("Start playing")
         rule.onNodeWithText("Deal").assertIsDisplayed()
         shot("ready")
@@ -82,17 +85,17 @@ class ScreensTest {
         tap("Back")
         tap("Stand")
         assertEquals(0, rule.onAllNodesWithText("?").fetchSemanticsNodes().size)
-        rule.onNodeWithText("Count went from 0 to −1 (−1 this hand)").assertIsDisplayed()
+        rule.onNodeWithText("Count went from 0 to −1 (−1 this round)").assertIsDisplayed()
         rule.onNodeWithText("Hard 16 against 10: you stood, the book says surrender").assertIsDisplayed()
         shot("revealed")
-        tap("Next hand")
+        tap("Next round")
         if (rule.activity.vm.table!!.phase != Phase.DONE) {
             assertEquals(2, rule.onAllNodesWithText("?").fetchSemanticsNodes().size)
         }
     }
 
     @Test fun visibleCountAndSplits() {
-        start("8 6 8 10 8 8 3 2 5 10 10 10", Settings(showCount = true))
+        start("8 6 8 10 8 8 3 2 5 10 10 10", Settings(others = 0, showCount = true))
         tap("Deal"); tap("Split"); tap("Split"); tap("Split")
         assertEquals(4, rule.activity.vm.table!!.hands.size)
         shot("split")
@@ -101,7 +104,7 @@ class ScreensTest {
     }
 
     @Test fun quizHoldsTheRevealUntilAnswered() {
-        start("10 6 9 10 K", Settings(quiz = true))
+        start("10 6 9 10 K", Settings(others = 0, quiz = true))
         tap("Deal"); tap("Stand")
         assertEquals(2, rule.onAllNodesWithText("?").fetchSemanticsNodes().size)
         shot("quiz")
@@ -117,5 +120,43 @@ class ScreensTest {
         shot("insurance")
         tap("No")
         rule.onNodeWithText("Stand").assertIsDisplayed()
+    }
+
+    @Test fun countOnlyAsksAfterTheRound() {
+        rule.onNodeWithText("Count only").performClick()
+        shot("home-count")
+        start("10 9 8 7 6 5 4 6 10 9 8 7 6 5 4 10", Settings(countOnly = true, cpuPlayers = 7))
+        rule.onNodeWithText("Deal").performClick()
+        elapse(100); assertEquals("no rush for the first card", 0, cardsOut())
+        elapse(1500); assertEquals(1, cardsOut())
+        elapse(1500); assertEquals(2, cardsOut())
+        rule.onNodeWithText("Pause").performClick()
+        elapse(20_000); assertEquals("paused", 2, cardsOut())
+        rule.onNodeWithText("Continue").performClick()
+        elapse(4600); assertEquals(5, cardsOut())
+        rule.onNodeWithText("Book").performClick()
+        rule.waitForIdle(); elapse(20_000); assertEquals("nothing is dealt behind the book", 5, cardsOut())
+        rule.onNodeWithText("Back").performClick()
+        rule.waitForIdle(); elapse(12_000)
+        shot("count-dealing")
+        settle()
+        rule.onNodeWithText("What's the running count?").assertIsDisplayed()
+        shot("count-quiz")
+        rule.runOnUiThread { rule.activity.vm.answer(rule.activity.vm.table!!.runningCount) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Next round").assertIsDisplayed()
+        shot("count-done")
+    }
+
+    @Test fun twoHandsWithOtherPlayers() {
+        start("10 9 8 7 10 6 9 8 5 7 7", Settings(ownHands = 2, others = 3))
+        tap("Deal")
+        assertEquals(1, rule.activity.vm.table!!.active)
+        shot("multi")
+        tap("Stand")
+        assertEquals(2, rule.activity.vm.table!!.active)
+        tap("Stand")
+        rule.onNodeWithText("Next round").assertIsDisplayed()
+        shot("multi-done")
     }
 }

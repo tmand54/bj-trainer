@@ -8,9 +8,18 @@ enum class Outcome(val label: String) {
     BLACKJACK("Blackjack"), WIN("Win"), PUSH("Push"), LOSE("Lose"), BUST("Bust"), SURRENDER("Surrendered")
 }
 
+/** Where a card lies: [hand] is an index into the hands, or [DEALER]. */
+data class Spot(val hand: Int, val card: Int) {
+    companion object { const val DEALER = -1 }
+}
+
 data class Hand(
     val cards: List<Card> = emptyList(),
     val bet: Int,
+    /** Position at the table; split hands share one. */
+    val seat: Int = 0,
+    /** Played by the computer, by the book. */
+    val cpu: Boolean = false,
     val fromSplit: Boolean = false,
     val stood: Boolean = false,
     val doubled: Boolean = false,
@@ -42,18 +51,25 @@ data class Table(
     val countAtStart: Int = 0,
     val unseen: Int = 0,
     val shuffled: Boolean = false,
+    /** The shoe ran out during this round and the discards went back in. */
+    val reshuffled: Boolean = false,
+    /** The card shown most recently. */
+    val latest: Spot? = null,
     val mistakes: List<Mistake> = emptyList(),
     val decisions: Int = 0,
 ) {
     val decksLeft get() = unseen / 52.0
     val trueCount get() = if (unseen == 0) 0.0 else runningCount / decksLeft
-    val net get() = hands.sumOf { it.net } + insuranceNet
+    val own get() = hands.filter { !it.cpu }
+    /** Nobody at the table is played by the user. */
+    val countOnly get() = hands.isNotEmpty() && hands.all { it.cpu }
+    val net get() = own.sumOf { it.net } + insuranceNet
     val hand get() = hands.getOrNull(active)
 
     /** True when the next step needs no input from the player. */
     val automatic
         get() = phase == Phase.DEALING || phase == Phase.DEALER ||
-            (phase == Phase.PLAYER && hand!!.cards.size < 2)
+            (phase == Phase.PLAYER && (hand!!.cpu || hand!!.cards.size < 2))
 }
 
 /**
@@ -67,15 +83,19 @@ class Game(val rules: Rules, random: Random = Random.Default) {
     var table = Table(unseen = shoe.remaining, shuffled = true)
         private set
 
-    fun deal(bet: Int) {
+    /** Deals a round to [own] hands for the user, seated in the middle of [others] computer players. */
+    fun deal(bet: Int, own: Int = 1, others: Int = 0) {
+        require(own + others in 1..MAX_SEATS)
         check(table.phase == Phase.READY || table.phase == Phase.DONE)
         val used = shoe.size - shoe.remaining
-        val shuffle = used * 100 >= shoe.size * rules.penetration || shoe.remaining < MIN_CARDS
+        val shuffle = used * 100 >= shoe.size * rules.penetration || shoe.remaining < minCards(own + others)
         if (shuffle) shoe.refill(emptyList())
         val count = if (shuffle) 0 else table.runningCount
         table = Table(
             phase = Phase.DEALING,
-            hands = listOf(Hand(bet = bet)),
+            hands = List(own + others) { i ->
+                Hand(bet = bet, seat = i, cpu = i !in others / 2 until others / 2 + own)
+            },
             runningCount = count,
             countAtStart = count,
             unseen = shoe.remaining,
@@ -85,13 +105,17 @@ class Game(val rules: Rules, random: Random = Random.Default) {
 
     fun allowed(): Set<Action> {
         val h = table.hand
-        if (table.phase != Phase.PLAYER || h == null || h.cards.size < 2 || h.finished) return emptySet()
+        return if (table.phase != Phase.PLAYER || h == null || h.cpu) emptySet() else allowed(h)
+    }
+
+    private fun allowed(h: Hand): Set<Action> {
+        if (h.cards.size < 2 || h.finished) return emptySet()
         return buildSet {
             add(Action.HIT)
             add(Action.STAND)
             if (h.cards.size == 2) {
                 if (!h.fromSplit || rules.doubleAfterSplit) add(Action.DOUBLE)
-                if (h.cards[0].value == h.cards[1].value && table.hands.size < MAX_HANDS) add(Action.SPLIT)
+                if (h.cards[0].value == h.cards[1].value && table.hands.count { it.seat == h.seat } < MAX_SPLIT) add(Action.SPLIT)
                 if (rules.surrender && !h.fromSplit) add(Action.SURRENDER)
             }
         }
@@ -102,6 +126,10 @@ class Game(val rules: Rules, random: Random = Random.Default) {
         if (action !in allowed) return
         val h = table.hand!!
         grade(h, action, allowed)
+        play(h, action)
+    }
+
+    private fun play(h: Hand, action: Action) {
         when (action) {
             Action.HIT -> giveCard()
             Action.STAND -> setHand(h.copy(stood = true))
@@ -110,7 +138,7 @@ class Game(val rules: Rules, random: Random = Random.Default) {
                 giveCard()
             }
             Action.SPLIT -> {
-                val split = h.cards.map { Hand(listOf(it), h.bet, fromSplit = true) }
+                val split = h.cards.map { Hand(listOf(it), h.bet, h.seat, h.cpu, fromSplit = true) }
                 table = table.copy(
                     hands = table.hands.take(table.active) + split + table.hands.drop(table.active + 1),
                 )
@@ -125,7 +153,7 @@ class Game(val rules: Rules, random: Random = Random.Default) {
         if (table.phase != Phase.INSURANCE) return
         val wrong = take && table.trueCount < 3
         table = table.copy(
-            insurance = if (take) table.hands[0].bet / 2 else 0,
+            insurance = if (take) table.own.sumOf { it.bet } / 2 else 0,
             decisions = table.decisions + 1,
             mistakes = if (wrong) table.mistakes + Mistake("Insurance", "took it", "decline") else table.mistakes,
         )
@@ -135,43 +163,66 @@ class Game(val rules: Rules, random: Random = Random.Default) {
     fun advance() {
         when (table.phase) {
             Phase.DEALING -> dealStep()
-            Phase.PLAYER -> if (table.automatic) {
-                giveCard()
-                moveOn()
-            }
+            Phase.PLAYER -> if (table.automatic) playerStep()
             Phase.DEALER -> dealerStep()
             else -> Unit
         }
     }
 
     private fun dealStep() {
-        when (table.dealer.size + table.hands[0].cards.size) {
-            0, 2 -> giveCard()
-            1 -> giveDealer(visible = true)
-            3 -> giveDealer(visible = false)
+        val seats = table.hands.size
+        val dealt = table.dealer.size + table.hands.sumOf { it.cards.size }
+        if (dealt % (seats + 1) == seats) {
+            giveDealer(visible = dealt == seats)
+        } else {
+            table = table.copy(active = dealt % (seats + 1))
+            giveCard()
         }
         if (table.dealer.size == 2) {
-            if (table.dealer[0].rank == 1) table = table.copy(phase = Phase.INSURANCE) else afterPeek()
+            // The book declines insurance, so computer players are never asked.
+            if (table.dealer[0].rank == 1 && !table.countOnly) table = table.copy(phase = Phase.INSURANCE)
+            else afterPeek()
+        }
+    }
+
+    /** Plays on until something visible happens; standing shows no card, so it takes no step of its own. */
+    private fun playerStep() {
+        while (table.phase == Phase.PLAYER && table.automatic) {
+            val h = table.hand!!
+            if (h.cards.size < 2) {
+                giveCard()
+                moveOn()
+                return
+            }
+            val action = book.advise(h.cards, table.dealer[0], allowed(h))
+            play(h, action)
+            if (action != Action.STAND) return
         }
     }
 
     private fun afterPeek() {
-        val over = table.dealer.total() == 21 || table.hands[0].natural
-        table = table.copy(phase = if (over) Phase.DEALER else Phase.PLAYER)
+        if (table.dealer.total() == 21) {
+            table = table.copy(phase = Phase.DEALER)
+        } else {
+            table = table.copy(phase = Phase.PLAYER)
+            moveOn()
+        }
     }
 
     private fun dealerStep() {
-        val d = table.dealer
         if (table.holeHidden) {
             table = table.copy(
                 holeHidden = false,
-                runningCount = table.runningCount + d[1].tag,
+                runningCount = table.runningCount + table.dealer[1].tag,
+                latest = Spot(Spot.DEALER, 1),
                 unseen = shoe.remaining,
             )
-        } else {
+        } else if (dealerDraws()) {
             giveDealer(visible = true)
+        } else {
+            // A step of its own, so the last card can be counted before the result shows.
+            settle()
         }
-        if (!dealerDraws()) settle()
     }
 
     private fun dealerDraws(): Boolean {
@@ -231,13 +282,17 @@ class Game(val rules: Rules, random: Random = Random.Default) {
 
     private fun giveDealer(visible: Boolean) {
         val card = draw(visible) // updates the table, so it has to run before the copy below
-        table = table.copy(dealer = table.dealer + card)
+        table = table.copy(
+            dealer = table.dealer + card,
+            latest = if (visible) Spot(Spot.DEALER, table.dealer.size) else table.latest,
+        )
     }
 
     private fun giveCard() {
         val card = draw(visible = true)
         val h = table.hand!!
         setHand(h.copy(cards = h.cards + card))
+        table = table.copy(latest = Spot(table.active, h.cards.size))
     }
 
     private fun setHand(h: Hand) {
@@ -255,16 +310,19 @@ class Game(val rules: Rules, random: Random = Random.Default) {
         return card
     }
 
-    /** Only reachable in a very long single-deck round: the discards go back in and the count restarts. */
+    /** The discards go back in, so the count restarts from the cards on the table. Rare: see [minCards]. */
     private fun reshuffleMidRound() {
         val inPlay = table.dealer + table.hands.flatMap { it.cards }
         shoe.refill(inPlay)
         val seen = if (table.holeHidden && table.dealer.size > 1) inPlay - table.dealer[1] else inPlay
-        table = table.copy(runningCount = seen.sumOf { it.tag }, countAtStart = 0, shuffled = true)
+        table = table.copy(runningCount = seen.sumOf { it.tag }, countAtStart = 0, reshuffled = true)
     }
 
-    private companion object {
-        const val MAX_HANDS = 4
-        const val MIN_CARDS = 16
+    companion object {
+        const val MAX_SEATS = 7
+        private const val MAX_SPLIT = 4
+
+        /** Fewest cards a round may start with, enough that running out mid-round is rare. */
+        fun minCards(seats: Int) = 8 + 4 * (seats + 1)
     }
 }

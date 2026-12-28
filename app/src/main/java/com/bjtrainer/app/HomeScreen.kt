@@ -39,29 +39,59 @@ fun HomeScreen(vm: TrainerViewModel) {
             Text("Blackjack Trainer", fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text("Keep the Hi-Lo count while you play.", color = Felt.muted, fontSize = 16.sp)
 
+            Heading("Mode")
+            Choices(listOf(false, true), s.countOnly, { if (it) "Count only" else "Play" }) {
+                // Count only is about being asked, so start it with the count hidden.
+                vm.update(s.copy(countOnly = it, showCount = if (it) false else s.showCount))
+            }
+            Note(
+                if (s.countOnly) "The computer plays every hand by the book. You keep the count and enter it after each round."
+                else "You play your hands. Other players are run by the computer and play by the book.",
+            )
+            if (s.countOnly) {
+                Heading("Players")
+                Choices((1..Game.MAX_SEATS).toList(), s.cpuPlayers, { "$it" }) { vm.update(s.copy(cpuPlayers = it)) }
+            } else {
+                Heading("Hands you play")
+                Choices(listOf(1, 2, 3), s.ownHands, { "$it" }) { vm.update(s.copy(ownHands = it)) }
+                Heading("Other players")
+                Choices(listOf(0, 1, 2, 3, 4), s.others, { "$it" }) { vm.update(s.copy(others = it)) }
+            }
+
+            Heading("Time per card")
+            Choices(listOf(500, 1000, 1500, 2000, 3000), s.cardMs, { if (it % 1000 == 0) "${it / 1000}s" else "${it / 1000.0}s" }) {
+                vm.update(s.copy(cardMs = it))
+            }
+
             Heading("Shoe size")
             Choices(listOf(1, 2, 4, 6, 8), r.decks, { "$it" }) { rules(r.copy(decks = it)) }
             Note(if (r.decks == 1) "One deck, 52 cards" else "${r.decks} decks, ${r.decks * 52} cards")
+            // A round uses a little under 3 cards per hand.
+            if (r.decks * 52 - 3 * (s.seats + 1) < Game.minCards(s.seats)) {
+                Note("With this many hands the shoe is shuffled nearly every round. Add decks for a longer count.")
+            }
 
             Heading("Shuffle after")
             Choices(listOf(50, 65, 75, 85), r.penetration, { "$it%" }) { rules(r.copy(penetration = it)) }
             Note("How much of the shoe is dealt before it is shuffled and the count goes back to 0.")
 
             Heading("Count")
-            Toggle("Show the count while playing", "Off: it stays hidden until the hand is over.", s.showCount) {
+            Toggle("Show the count while playing", if (s.countOnly) "On: you won't be asked for it." else "Off: it stays hidden until the round is over.", s.showCount) {
                 vm.update(s.copy(showCount = it))
             }
-            HorizontalDivider(color = Felt.line)
-            Toggle(
-                "Ask me for the count first",
-                "After each hand, enter your count before it is revealed.",
-                s.quiz && !s.showCount,
-                enabled = !s.showCount,
-            ) { vm.update(s.copy(quiz = it)) }
+            if (!s.countOnly) {
+                HorizontalDivider(color = Felt.line)
+                Toggle(
+                    "Ask me for the count first",
+                    "After each round, enter your count before it is revealed.",
+                    s.quiz && !s.showCount,
+                    enabled = !s.showCount,
+                ) { vm.update(s.copy(quiz = it)) }
 
-            Heading("Playing by the book")
-            Toggle("Point out mistakes", "After each hand, list the plays that went against the book.", s.flagMistakes) {
-                vm.update(s.copy(flagMistakes = it))
+                Heading("Playing by the book")
+                Toggle("Point out mistakes", "After each round, list the plays that went against the book.", s.flagMistakes) {
+                    vm.update(s.copy(flagMistakes = it))
+                }
             }
 
             Heading("Table rules")

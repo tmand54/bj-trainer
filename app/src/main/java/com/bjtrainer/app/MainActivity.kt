@@ -32,6 +32,16 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         setContent { App(vm) }
     }
+
+    override fun onStart() {
+        super.onStart()
+        vm.visible = true
+    }
+
+    override fun onStop() {
+        vm.visible = false
+        super.onStop()
+    }
 }
 
 object Felt {

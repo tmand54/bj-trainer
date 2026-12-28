@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -67,11 +69,17 @@ fun TableScreen(vm: TrainerViewModel) {
             if (t.phase == Phase.READY) {
                 Text(
                     "Fresh ${if (s.rules.decks == 1) "deck" else "${s.rules.decks}-deck shoe"}, count is 0. " +
-                        "Set your bet and deal when you're ready.",
+                        if (s.countOnly) "Deal when you're ready, and count every card as it lands."
+                        else "Set your bet and deal when you're ready.",
                     Modifier.padding(top = 24.dp), color = Felt.muted, fontSize = 17.sp, lineHeight = 24.sp,
                 )
             } else {
-                if (t.shuffled) {
+                if (t.reshuffled) {
+                    Text(
+                        "The shoe ran out and the discards were shuffled back in. Count only the cards on the table.",
+                        color = Felt.brass, fontSize = 16.sp,
+                    )
+                } else if (t.shuffled) {
                     Text("Shoe was shuffled, count starts at 0", color = Felt.brass, fontSize = 16.sp)
                 }
                 DealerArea(t, vm.countShown)
@@ -113,10 +121,14 @@ private fun Double.signed(): String {
 
 @Composable
 private fun DealerArea(t: Table, countShown: Boolean) {
-    Column {
+    val view = remember { BringIntoViewRequester() }
+    LaunchedEffect(t.phase, t.latest) {
+        if (t.phase == Phase.DEALER || t.latest?.hand == Spot.DEALER) view.bringIntoView()
+    }
+    Column(Modifier.bringIntoViewRequester(view)) {
         val visible = if (t.holeHidden) t.dealer.take(1) else t.dealer
         AreaLabel("Dealer", visible.totalText() + if (visible.total() > 21) "  Bust" else "", active = false)
-        Cards(t.dealer, 62.dp, countShown, hideSecond = t.holeHidden)
+        Cards(t.dealer, 62.dp, countShown, t.latestIn(Spot.DEALER), hideSecond = t.holeHidden)
     }
 }
 
@@ -127,49 +139,76 @@ private fun List<Card>.totalText(): String = when {
     else -> "${total()}"
 }
 
+/** "You", "You 2", "CPU 3", with a letter when the seat has split. */
+private fun Table.nameOf(i: Int): String {
+    val h = hands[i]
+    val peers = hands.filter { it.cpu == h.cpu }.map { it.seat }.distinct()
+    val base = if (h.cpu) "CPU ${peers.indexOf(h.seat) + 1}" else if (peers.size == 1) "You" else "You ${peers.indexOf(h.seat) + 1}"
+    val first = hands.indexOfFirst { it.seat == h.seat }
+    return if (hands.count { it.seat == h.seat } == 1) base else base + (if (base == "You") " " else "") + "abcd"[i - first]
+}
+
+private fun Hand.info(compact: Boolean): String {
+    val end = if (bust) "Bust" else if (cpu) null else outcome?.label
+    return listOfNotNull(
+        // Little room in three columns, and the long results make the total redundant.
+        if (compact && (outcome == Outcome.BLACKJACK || outcome == Outcome.SURRENDER) && !cpu) null else cards.totalText(),
+        end,
+        if (doubled && !cpu && !compact) "$$bet" else null,
+    ).joinToString("  ")
+}
+
 @Composable
 private fun PlayerArea(t: Table, countShown: Boolean) {
-    val split = t.hands.size > 1
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        t.hands.chunked(2).forEachIndexed { r, pair ->
+    val columns = if (t.hands.size == 1) 1 else if (t.hands.size <= 4) 2 else 3
+    val width = when (columns) { 1 -> 62.dp; 2 -> 46.dp; else -> 38.dp }
+    Column(verticalArrangement = Arrangement.spacedBy(if (columns == 3) 4.dp else 12.dp)) {
+        t.hands.chunked(columns).forEachIndexed { r, row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                pair.forEachIndexed { c, hand ->
-                    val i = r * 2 + c
-                    val active = split && t.phase == Phase.PLAYER && i == t.active
-                    Column(Modifier.weight(1f)) {
-                        val info = listOfNotNull(
-                            hand.cards.totalText(),
-                            hand.outcome?.label ?: if (hand.bust) "Bust" else null,
-                            if (hand.doubled) "$${hand.bet}" else null,
-                        ).joinToString("  ")
-                        AreaLabel(if (split) "Hand ${i + 1}" else "You", info, active)
-                        Cards(hand.cards, if (split) 46.dp else 62.dp, countShown)
+                row.forEachIndexed { c, hand ->
+                    val i = r * columns + c
+                    val turn = t.phase == Phase.PLAYER && i == t.active
+                    val view = remember { BringIntoViewRequester() }
+                    LaunchedEffect(turn, t.latest) { if (turn || t.latest?.hand == i) view.bringIntoView() }
+                    Column(Modifier.weight(1f).bringIntoViewRequester(view)) {
+                        AreaLabel(
+                            t.nameOf(i), hand.info(columns == 3), active = turn && t.hands.size > 1,
+                            own = !hand.cpu, small = columns == 3,
+                        )
+                        Cards(hand.cards, width, countShown, latest = t.latestIn(i))
                     }
                 }
-                if (split && pair.size == 1) Box(Modifier.weight(1f))
+                repeat(columns - row.size) { Box(Modifier.weight(1f)) }
             }
         }
     }
 }
 
+/** Index of the newest card if it lies in hand [i], while cards are still coming. */
+private fun Table.latestIn(i: Int): Int? = latest?.takeIf { it.hand == i && phase != Phase.DONE }?.card
+
 @Composable
-private fun AreaLabel(name: String, info: String, active: Boolean) {
-    Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun AreaLabel(name: String, info: String, active: Boolean, own: Boolean = false, small: Boolean = false) {
+    Row(Modifier.padding(bottom = if (small) 3.dp else 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            name, fontSize = 15.sp,
-            color = if (active) Felt.brass else Felt.muted,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            name, fontSize = if (small) 13.sp else 15.sp, maxLines = 1,
+            color = if (active) Felt.brass else if (own) Felt.text else Felt.muted,
+            fontWeight = if (active || own) FontWeight.Bold else FontWeight.Normal,
         )
-        Text(info, Modifier.padding(start = 8.dp), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            info, Modifier.padding(start = if (small) 5.dp else 8.dp), maxLines = 1,
+            fontSize = if (small) 13.sp else 16.sp, fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 
 /** A fanned row of cards, squeezed to fit, with each card's count value underneath once it is known. */
 @Composable
-private fun Cards(cards: List<Card>, width: Dp, showTags: Boolean, hideSecond: Boolean = false) {
+private fun Cards(cards: List<Card>, width: Dp, showTags: Boolean, latest: Int?, hideSecond: Boolean = false) {
     val height = width * 1.42f
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(height + 24.dp),
+        contentAlignment = Alignment.TopStart,
     ) {
         val natural = if (cards.size <= 3) width + 6.dp else width * 0.62f
         val step = if (cards.size > 1) minOf(natural, (maxWidth - width) / (cards.size - 1)) else natural
@@ -183,12 +222,13 @@ private fun Cards(cards: List<Card>, width: Dp, showTags: Boolean, hideSecond: B
                     translationY = (enter.value - 1f) * 40.dp.toPx()
                 },
             ) {
-                if (hidden) CardBack(width, height) else CardFace(card, width, height)
+                if (hidden) CardBack(width, height) else CardFace(card, width, height, latest == i)
                 if (showTags && !hidden) {
                     Text(
                         card.tag.signed(),
                         Modifier.width(minOf(step, width)).padding(top = 2.dp),
-                        fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                        fontSize = if (width < 40.dp) 13.sp else 15.sp, fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center, softWrap = false,
                         color = if (card.tag == 0) Felt.muted else Felt.brass, maxLines = 1,
                     )
                 }
@@ -198,11 +238,13 @@ private fun Cards(cards: List<Card>, width: Dp, showTags: Boolean, hideSecond: B
 }
 
 @Composable
-private fun CardFace(card: Card, width: Dp, height: Dp) {
+private fun CardFace(card: Card, width: Dp, height: Dp, latest: Boolean) {
     val color = if (card.suit.red) Felt.red else Felt.ink
     val shape = RoundedCornerShape(6.dp)
     Box(
-        Modifier.size(width, height).background(Felt.text, shape).border(1.dp, Felt.ink.copy(alpha = 0.35f), shape)
+        Modifier.size(width, height).background(Felt.text, shape)
+            // The newest card is outlined so the eye finds it at a full table.
+            .then(if (latest) Modifier.border(3.dp, Felt.brass, shape) else Modifier.border(1.dp, Felt.ink.copy(alpha = 0.35f), shape))
             .clearAndSetSemantics { contentDescription = "${card.label} of ${card.suit.name.lowercase()}" },
     ) {
         // U+FE0E keeps the suits as text instead of emoji.
@@ -237,14 +279,16 @@ private fun ColumnScope.Controls(vm: TrainerViewModel, t: Table) {
             Text("Dealer shows an ace. Take insurance?", Modifier.padding(bottom = 10.dp), fontSize = 17.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BigButton("No", Modifier.weight(1f)) { vm.insure(false) }
-                SmallButton("Yes, $${t.hands[0].bet / 2}", Modifier.weight(1f).heightIn(min = 58.dp)) { vm.insure(true) }
+                SmallButton("Yes, $${t.own.sumOf { it.bet } / 2}", Modifier.weight(1f).heightIn(min = 58.dp)) { vm.insure(true) }
             }
         }
         Phase.DONE -> if (vm.quizPending) Quiz(vm, t) else {
             Result(vm, t)
-            BetAndDeal(vm, "Next hand")
+            BetAndDeal(vm, "Next round")
         }
-        else -> {
+        else -> if (t.countOnly) {
+            BigButton(if (vm.paused) "Continue" else "Pause", Modifier.fillMaxWidth()) { vm.togglePause() }
+        } else {
             val allowed = vm.allowed()
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 BigButton("Hit", Modifier.weight(1f), Action.HIT in allowed) { vm.act(Action.HIT) }
@@ -301,8 +345,10 @@ private fun Quiz(vm: TrainerViewModel, t: Table) {
 private fun Result(vm: TrainerViewModel, t: Table) {
     val guess = vm.guess
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val outcome = if (t.hands.size == 1) t.hands[0].outcome!!.label else "Split hands"
-        Text("$outcome, ${t.net.money()}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        if (!t.countOnly) {
+            val outcome = t.own.singleOrNull()?.outcome?.label ?: "Your hands"
+            Text("$outcome, ${t.net.money()}", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
         if (guess != null) {
             val right = guess == t.runningCount
             Text(
@@ -313,7 +359,7 @@ private fun Result(vm: TrainerViewModel, t: Table) {
         }
         Text(
             "Count went from ${t.countAtStart.signed()} to ${t.runningCount.signed()} " +
-                "(${(t.runningCount - t.countAtStart).signed()} this hand)",
+                "(${(t.runningCount - t.countAtStart).signed()} this round)",
             fontSize = 16.sp,
         )
         if (vm.settings.flagMistakes) {
@@ -329,8 +375,8 @@ private fun Result(vm: TrainerViewModel, t: Table) {
         }
         val s = vm.session
         val stats = buildList {
-            add(if (s.hands == 1) "1 hand" else "${s.hands} hands")
-            add(s.net.money())
+            add(if (s.rounds == 1) "1 round" else "${s.rounds} rounds")
+            if (!t.countOnly) add(s.net.money())
             if (vm.settings.flagMistakes && s.decisions > 0) {
                 add("by the book ${(s.decisions - s.mistakes) * 100 / s.decisions}%")
             }
@@ -345,11 +391,15 @@ private fun Int.money() = if (this > 0) "+$$this" else if (this < 0) "−$${-thi
 @Composable
 private fun BetAndDeal(vm: TrainerViewModel, label: String) {
     val s = vm.settings
+    if (s.countOnly) {
+        BigButton(label, Modifier.fillMaxWidth()) { vm.deal() }
+        return
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         SmallButton("−", Modifier.width(52.dp), s.bet > 10) { vm.update(s.copy(bet = s.bet - 10)) }
         Column(Modifier.width(56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("$${s.bet}", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-            Text("Bet", color = Felt.muted, fontSize = 13.sp)
+            Text(if (s.ownHands > 1) "Per hand" else "Bet", color = Felt.muted, fontSize = 13.sp)
         }
         SmallButton("+", Modifier.width(52.dp), s.bet < 500) { vm.update(s.copy(bet = s.bet + 10)) }
         BigButton(label, Modifier.weight(1f)) { vm.deal() }

@@ -142,4 +142,68 @@ class GameTest {
             assertTrue("edge $edge%", edge in -1.6..1.0)
         }
     }
+
+    @Test fun cardsGoRoundTheTable() {
+        // CPU, you, you, CPU, dealer, then the second cards and the hole card.
+        val g = Game(Rules(), Random(1)).apply { shoe.stack(cards("10 9 8 7 6 10 9 8 7 5")); deal(10, own = 2, others = 2) }
+        repeat(5) { g.advance() }
+        assertEquals(listOf(10, 9, 8, 7), g.table.hands.map { it.cards.single().value })
+        assertEquals(Spot(Spot.DEALER, 0), g.table.latest)
+        g.run()
+        assertEquals(listOf(true, false, false, true), g.table.hands.map { it.cpu })
+        assertEquals("the first CPU stands on 20 and it is your turn", 1, g.table.active)
+        assertEquals(listOf(10, 9, 8, 7).map { it * 2 }, g.table.hands.map { it.total })
+    }
+
+    @Test fun onlyYourHandsPay() {
+        // CPU 20, you 20, dealer 6+10+10 busts.
+        val g = Game(Rules(), Random(1)).apply { shoe.stack(cards("10 10 6 10 10 10 10")); deal(10, own = 1, others = 1); run() }
+        g.play(Action.STAND)
+        assertEquals(10, g.table.net)
+        assertEquals(1, g.table.decisions)
+    }
+
+    @Test fun insuranceCoversEveryHandYouPlay() {
+        val g = Game(Rules(), Random(1)).apply { shoe.stack(cards("10 9 A 9 9 K")); deal(10, own = 2); run() }
+        g.insure(true); g.run()
+        assertEquals(0, g.table.net)
+        assertEquals(20, g.table.insuranceNet)
+    }
+
+    @Test fun lastCardIsShownBeforeTheResult() {
+        val g = game("10 6 9 10 K")
+        g.act(Action.STAND); g.advance(); g.advance()
+        assertEquals(26, g.table.dealer.total())
+        assertEquals(Phase.DEALER, g.table.phase)
+        g.advance()
+        assertEquals(Phase.DONE, g.table.phase)
+    }
+
+    /** Count-only rounds need no input, and the count is right at every single step. */
+    @Test fun cpuTablesKeepTheCount() {
+        for (decks in listOf(1, 2, 6, 8)) for (players in listOf(1, 3, 7)) {
+            val g = Game(Rules(decks), Random(decks * 10 + players))
+            var before = 0; var ranOut = 0; val rounds = 8_000
+            repeat(rounds) {
+                g.deal(10, own = 0, others = players)
+                if (g.table.shuffled) before = 0
+                var steps = 0
+                while (g.table.automatic) {
+                    val last = g.table
+                    g.advance()
+                    val t = g.table
+                    if (t.reshuffled) before = 0
+                    val visible = t.hands.flatMap { it.cards } + if (t.holeHidden) t.dealer.take(1) else t.dealer
+                    assertEquals(before + visible.sumOf { it.tag }, t.runningCount)
+                    val shownBefore = last.hands.sumOf { it.cards.size } + last.dealer.size - if (last.holeHidden && last.dealer.size == 2) 1 else 0
+                    assertTrue("one card at a time", visible.size - shownBefore in 0..1)
+                    assertTrue(++steps < 200)
+                }
+                assertEquals(Phase.DONE, g.table.phase)
+                if (g.table.reshuffled) ranOut++
+                before = g.table.runningCount
+            }
+            assertTrue("shoe ran out $ranOut times at $decks decks, $players players", ranOut < rounds / 100)
+        }
+    }
 }
